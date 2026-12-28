@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Beat my ghost</title>
+<meta name="description" content="A one-tap climbing game. Save a picture of your run, send it to a friend, and they race your ghost.">
+<meta property="og:title" content="Beat my ghost">
+<meta property="og:description" content="Dodge the spikes. Outlast the ghost. Send your own back.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://beat-my-ghost.nerdyblacksmith.dev/">
+<meta property="og:image" content="https://beat-my-ghost.nerdyblacksmith.dev/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A ghost in a crown racing a pink blob up a spiky yellow shaft">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#17122b">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&display=swap">
+<style>
+/* Comic poster: sun yellow shaft, ink walls, one hot pink hero. On pictures, long pink lines are only for the two ledges around the brick wall. */
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#17122b;color:#17122b;overflow:hidden;overscroll-behavior:none}
+body,button{font:18px/1.3 "Lilita One",Impact,"Arial Black",sans-serif}
+#stage{position:relative;height:100vh;height:100dvh;width:min(100vw,62vh);margin:auto;overflow:hidden;background:#ffcf1f;-webkit-user-select:none;user-select:none}
+canvas#c{position:absolute;inset:0;width:100%;height:100%;touch-action:none;-webkit-tap-highlight-color:transparent;outline:0}
+.pane{position:absolute;inset:auto 0 0;padding:20px 20px 24px;background:#17122b;color:#fff;display:none;gap:12px}
+.pane.on{display:grid}
+.pane h2{margin:0;font-weight:400;font-size:34px;line-height:1.05}
+.pane p{margin:0;color:#e3dff2}
+button{min-height:50px;padding:8px 18px;border:3px solid #17122b;border-radius:14px;background:#fff;color:#17122b;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button.go{background:#ff2e6e;color:#fff;font-size:22px;min-height:58px;text-shadow:0 2px #17122b}
+button:focus-visible{outline:3px solid #ffcf1f;outline-offset:2px}
+.row{display:flex;gap:10px}.row>*{flex:1}
+#me{display:flex;align-items:center;gap:10px}#me canvas{width:64px;height:64px;background:#ffcf1f;border-radius:14px;flex:none}#me b{flex:1;font-weight:400;font-size:21px;line-height:1.1}
+.row button{padding:8px;font-size:17px}#bHome{position:absolute;right:20px;top:18px;min-height:44px;padding:4px 14px;font-size:16px}#over h2{padding-right:90px}
+#share{inset:0;align-content:center;overflow:auto;padding:16px 20px}
+#share img{display:block;margin:auto;height:min(58vh,125vw);max-width:100%;object-fit:contain;-webkit-user-select:auto;user-select:auto;-webkit-touch-callout:default}
+#note:empty,#err:empty{display:none}#err{color:#ffcf1f}
+#mute{position:absolute;right:46px;top:10px;min-height:44px;padding:4px 12px;font-size:15px}
+#stage:not(.home) #mute{display:none}
+</style></head><body>
+<main id="stage" class="home">
+<canvas id="c" tabindex="0" role="application" aria-label="Climbing game. Press space or tap to leap to the other wall."></canvas>
+<button id="mute" aria-pressed="false">Sound on</button>
+<section class="pane" id="home">
+  <div id="me"><canvas id="face" width="128" height="128" role="img" aria-label="Your climber"></canvas><b id="nick"></b></div>
+  <div class="row"><button id="bName">New name</button><button id="bLook">New look</button></div>
+  <p id="err" role="status"></p>
+  <button class="go" id="bPlay">Play</button>
+  <button id="bOpen">Open a friend's picture</button>
+</section>
+<section class="pane" id="over" aria-live="polite">
+  <button id="bHome">Home</button><h2 id="oh"></h2><p id="op"></p>
+  <button class="go" id="bAgain">Try again</button>
+  <div class="row"><button id="bMake">Send my ghost</button><button id="bNew">New course</button></div>
+</section>
+<section class="pane" id="share">
+  <img id="card" alt="Your ghost picture">
+  <p id="note" role="status"></p>
+  <button class="go" id="bSave">Save picture</button>
+  <div class="row"><button id="bTaunt">Change taunt</button><button id="bBack">Back</button></div>
+</section>
+<input type="file" id="file" accept="image/*" hidden>
+</main>
+<script>
+/*SIM*/
+// The whole run is replayed from tap timings, so this part uses only exact, repeatable arithmetic.
+const WALL = 34, LEFT = 51, RIGHT = 309, JUMP = 16, END = 3600;
+const speed = y => Math.min(14, 5 + y / 1400);
+const ZONES = [3700, 9300, 17200, 25600, 34000]; // heights reached after about 10, 20, 30, 40 and 50 seconds
+const tri = p => { p -= Math.floor(p); return p < .25 ? p * 4 : p < .75 ? 2 - p * 4 : p * 4 - 4; };
+const sawX = (w, y) => 180 + 92 * w.m * tri((w.y - y) / 520 + w.p); // from the second zone on, saws slide from wall to wall
+function course(seed) {
+  let s = seed * 2654435761 >>> 0;
+  const rnd = () => { s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const spikes = [], saws = []; let y = 460, side = 0;
+  while (y < 52000) {
+    const v = speed(y), ease = Math.max(0, 1 - y / 12000), late = Math.min(1, y / 26000);
+    const from = y, len = 30 * (1 + (rnd() * (4 + 4 * late) | 0)); spikes.push({ side, a: y, b: y + len }); y += len; side ^= 1;
+    if (y > 1200 && rnd() < .2 + .15 * late) { y += 50 + rnd() * 80; const l = 30 * (1 + (rnd() * 3 | 0)); spikes.push({ side: side ^ 1, a: y, b: y + l }); y += l; }
+    let gap = 34 + v * (17 * ease - 3 * late + rnd() * (6 + 10 * ease));
+    if (y > 1500 && rnd() < .26 + .16 * late) {
+      gap = v * (2 * JUMP + 10 - 10 * late) + 90; const m = y > ZONES[0] && rnd() < .7 ? 1 : 0;
+      saws.push({ y: y + gap / 2, m, p: m ? [0, .25, .75][rnd() * 3 | 0] : 0 });
+    }
+    // Always leave time to land and react before the next leap, but less and less of it.
+    y = Math.max(y + gap, from + v * (JUMP + 8 - 4 * late + 9 * ease));
+  }
+  return { spikes, saws };
+}
+const newRun = () => ({ f: 0, y: 0, side: 0, j: 0, x: LEFT, want: false, dead: false, won: false, taps: [], si: 0, wi: 0 });
+function step(r, C) {
+  if (r.dead || r.won) return;
+  let ev = '';
+  if (r.want && !r.j) { r.want = false; r.j = 1; r.taps.push(r.f); ev = 'jump'; }
+  r.f++; r.y += speed(r.y);
+  if (r.j) { const t = r.j / JUMP, e = t * t * (3 - 2 * t); r.x = r.side ? RIGHT - (RIGHT - LEFT) * e : LEFT + (RIGHT - LEFT) * e; if (r.j++ >= JUMP) { r.j = 0; r.side ^= 1; r.x = r.side ? RIGHT : LEFT; } }
+  while (C.spikes[r.si].b < r.y - 60) r.si++;
+  while (r.wi < C.saws.length && C.saws[r.wi].y < r.y - 60) r.wi++;
+  for (let i = r.si; i < C.spikes.length && C.spikes[i].a < r.y + 20; i++) { const k = C.spikes[i];
+    if (r.y + 11 > k.a + 3 && r.y - 11 < k.b - 3 && (k.side ? r.x + 12 > 302 : r.x - 12 < 58)) r.dead = true; }
+  const w = C.saws[r.wi]; if (w) { const dx = r.x - sawX(w, r.y), dy = r.y - w.y; if (dx * dx + dy * dy < 29 * 29) r.dead = true; }
+  if (!r.dead && r.f >= END) r.won = true;
+  return ev;
+}
+function replay(seed, taps) { const C = course(seed), r = newRun(); let i = 0; while (!r.dead && !r.won) { if (taps[i] === r.f) { r.want = true; i++; } step(r, C); } return r; }
+// A computer rival for any course: finds a safe line, then dozes off after `until` frames.
+function botTaps(seed, until) {
+  const C = course(seed); let tries = 0;
+  const go = r => {
+    if (r.f >= until || ++tries > 3000) return r.taps;
+    const s = { ...r, taps: [] }; while (!s.dead && !s.won) step(s, C);
+    for (let at = s.f - 9; at >= r.f; at -= 5) {
+      const n = { ...r, taps: r.taps.slice() }; while (n.f < at) step(n, C);
+      n.want = true; do step(n, C); while (n.j && !n.dead && !n.won); if (n.dead) continue;
+      const t = go(n); if (t) return t;
+    }
+    return null;
+  };
+  return go(newRun()) || [];
+}
+/*END*/
+</script>
+<script>
+{
+const $ = i => document.getElementById(i), cv = $('c'), g0 = cv.getContext('2d');
+const INK = '#17122b', SUN = '#ffcf1f', SHAFT = [SUN, '#ff9f2e', '#5fd9ee', '#c9a9ff', '#ff8f86', '#ffffff'], PINK = '#ff2e6e';
+const COLORS = [PINK, '#00b8a9', '#ff6a13', '#8c5bff', '#ffffff'], HATS = 5;
+const ADJ = 'Soggy Turbo Grumpy Cosmic Crispy Sneaky Wobbly Mighty Sleepy Spicy Dizzy Fancy Frozen Jumpy Rusty Salty Shiny Silent Slimy Bouncy Stormy Tiny Toasty Wild Wonky Zippy Lucky Fuzzy Rapid Epic Moody Cheesy'.split(' ');
+const ANI = 'Falcon Potato Walrus Badger Noodle Penguin Goblin Llama Ferret Pickle Raccoon Waffle Gecko Hamster Moose Otter Pigeon Yeti Wombat Lobster Turnip Beetle Panda Shark Squid Toad Turtle Viper Donut Kraken Goose Lemur'.split(' ');
+const TAUNTS = ["You won't.", 'Too easy.', 'My gran beat you.', 'Bring snacks.', 'Good luck, slowpoke.', 'I was half asleep.', 'Try not to cry.', 'Bet you can’t.'];
+const rint = n => Math.random() * n | 0, secs = f => (f / 60).toFixed(2), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const nameOf = p => ADJ[p.a] + ' ' + ANI[p.n];
+
+let me = { a: rint(32), n: rint(32), c: 0, h: rint(HATS) }, quiet = false;
+try { const s = JSON.parse(localStorage.getItem('bmg') || '0'); if (s && s.a >= 0 && s.a < 32 && s.n >= 0 && s.n < 32) me = { a: s.a | 0, n: s.n | 0, c: (s.c | 0) % 5, h: (s.h | 0) % HATS, t: Math.max(0, Math.min(END, s.t | 0)) }; } catch {}
+const remember = () => { try { localStorage.setItem('bmg', JSON.stringify(me)); } catch {} };
+
+// ---------- the characters ----------
+function hat(g, h) {
+  g.lineWidth = 3; g.fillStyle = SUN; g.strokeStyle = INK; g.beginPath();
+  if (h === 1) { g.moveTo(-13, -14); g.lineTo(-15, -29); g.lineTo(-7, -21); g.lineTo(0, -31); g.lineTo(7, -21); g.lineTo(15, -29); g.lineTo(13, -14); g.closePath(); }
+  if (h === 2) { g.fillStyle = '#e8262b'; g.arc(0, -13, 12, Math.PI, 0); g.lineTo(23, -13); g.lineTo(23, -9); g.lineTo(-12, -9); g.closePath(); }
+  if (h === 3) { g.fillStyle = '#fff'; for (const s of [-1, 1]) { g.moveTo(s * 5, -15); g.quadraticCurveTo(s * 8, -26, s * 17, -28); g.quadraticCurveTo(s * 18, -17, s * 13, -11); g.closePath(); } }
+  if (h === 4) { g.fillStyle = INK; g.rect(-9, -33, 18, 18); g.rect(-16, -16, 32, 4); }
+  if (h) { g.fill(); g.stroke(); }
+}
+function guy(g, x, y, s, p, o = {}) {
+  g.save(); g.translate(x, y); g.scale(s, s); g.rotate(o.rot || 0); g.lineJoin = 'round'; g.lineWidth = 3.5; g.strokeStyle = INK;
+  if (o.ghost) {
+    g.globalAlpha *= o.alpha || 1; g.fillStyle = '#fff'; g.beginPath(); g.arc(0, -2, 15, Math.PI, 0); g.lineTo(15, 17);
+    for (let i = 0; i < 3; i++) g.quadraticCurveTo(12.5 - i * 10, i % 2 ? 19 : 9, 5 - i * 10, 17); g.closePath();
+  } else { g.fillStyle = COLORS[p.c]; g.beginPath(); g.moveTo(-15, 4); g.bezierCurveTo(-17, -20, 17, -20, 15, 4); g.bezierCurveTo(15, 18, -15, 18, -15, 4); g.closePath(); }
+  g.fill(); g.stroke(); const d = o.dir || 0;
+  g.fillStyle = o.ghost ? INK : '#fff'; for (const e of [-5.5, 5.5]) { g.beginPath(); g.ellipse(e + d * 2, -4, o.ghost ? 2.8 : 4.6, o.ghost ? 4.2 : 5.4, 0, 0, 7); g.fill(); }
+  if (!o.ghost) { g.fillStyle = INK; for (const e of [-5.5, 5.5]) { g.beginPath(); g.arc(e + d * 3.5, -5, 2.4, 0, 7); g.fill(); } }
+  g.beginPath(); g.lineWidth = 2.4; g.arc(d * 2, 4, 4, o.dead ? Math.PI + .3 : .3, o.dead ? -.3 : Math.PI - .3); g.stroke();
+  hat(g, p.h); g.restore();
+}
+function spike(g, k, top, H) {
+  const a = H - (k.b - top), b = H - (k.a - top), n = Math.round((k.b - k.a) / 30), s = k.side ? -1 : 1, x = k.side ? 326 : 34;
+  g.fillStyle = INK; g.beginPath(); g.moveTo(x - s * 2, a); for (let i = 0; i < n; i++) { g.lineTo(x + s * 26, a + 15 + i * 30); g.lineTo(x, a + 30 + i * 30); } g.lineTo(x - s * 2, b); g.fill();
+}
+function shaft(g, y, H, foot) { // y = height of the climber, foot = how far they sit above the bottom edge
+  const top = y - foot; ZONES.concat(1e9).forEach((z, i) => { const lo = i ? ZONES[i - 1] : -1e9; if (z > top && lo < top + H) { const a = Math.max(0, H - (z - top)); g.fillStyle = SHAFT[i]; g.fillRect(0, a, 360, Math.min(H, H - (lo - top)) - a); } });
+  g.fillStyle = '#17122b14'; for (let i = Math.floor(top / 160); i * 160 < top + H; i++) { const Y = H - (i * 160 - top); g.beginPath(); g.moveTo(34, Y); g.lineTo(326, Y - 110); g.lineTo(326, Y - 60); g.lineTo(34, Y + 50); g.fill(); }
+  g.fillStyle = INK; g.fillRect(0, 0, 34, H); g.fillRect(326, 0, 34, H);
+  g.fillStyle = '#3b3260'; for (let i = Math.floor(top / 60); i * 60 < top + H; i++) { const Y = H - (i * 60 - top); g.fillRect(i % 2 ? 0 : 14, Y, 18, 4); g.fillRect(i % 2 ? 344 : 328, Y, 16, 4); }
+  return top;
+}
+function saw(g, x, y, t) { g.save(); g.translate(x, y); g.rotate(t); g.fillStyle = INK; g.beginPath(); for (let i = 0; i < 20; i++) { const r = i % 2 ? 17 : 25, a = i * Math.PI / 10; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); } g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 7, 0, 7); g.fill(); g.restore(); }
+function words(g, t, x, y, size, o = {}) {
+  g.textAlign = o.al || 'center'; g.textBaseline = 'alphabetic';
+  do { g.font = size + 'px "Lilita One",Impact,"Arial Black",sans-serif'; } while (o.w && g.measureText(t).width > o.w && (size -= 2) > 8);
+  if (o.out) { g.lineJoin = 'round'; g.lineWidth = o.out; g.strokeStyle = o.oc || INK; g.strokeText(t, x, y); }
+  g.fillStyle = o.fill || '#fff'; g.fillText(t, x, y); return size;
+}
+
+// ---------- the ghost code: a brick wall between two pink ledges, one bit per brick ----------
+// Short runs get big bricks. Every other row is shifted half a brick, so it holds one brick fewer.
+const WALLS = [[30, 10], [40, 12], [54, 16], [70, 20]], LIGHT = '#a596e0', DARK = '#4a3f7a';
+const room = ([c, n]) => n * c - n / 2;
+function bricks([c, n]) { const L = [], w = 1000 / c, h = 240 / n; for (let y = 0; y < n; y++) for (let x = 0; x < c - y % 2; x++) L.push([(x + y % 2 / 2) * w, y * h, w, h]); return L; }
+const bytesOf = b => { const o = new Uint8Array(Math.ceil(b.length / 8)); b.forEach((v, i) => { if (v) o[i >> 3] |= 128 >> (i & 7); }); return o; };
+function scramble(b) { const m = mask(); let v = 0; return b.map((x, i) => { if (!(i & 7)) v = m(); return x ^ (v >> (i & 7) & 1); }); }
+function packWall(r) {
+  const b = [], put = (v, n) => { while (n--) b.push(v >> n & 1); };
+  put(9, 4); put(r.who.c, 3); put(r.who.h, 3); put(r.seed, 16); put(r.who.a, 5); put(r.who.n, 5); put(r.taunt, 3); put(Math.min(255, r.link), 8); put(r.over.a, 5); put(r.over.n, 5); put(r.taps.length, 8);
+  let last = 0; for (const t of r.taps) { let d = t - last; last = t; while (d >= 63) { put(63, 6); d -= 63; } put(d, 6); }
+  const W = WALLS.find(w => room(w) >= b.length + 16), n = room(W) - 16; while (b.length < n) b.push(0);
+  const by = bytesOf(b); put(crc16(by, by.length), 16); return { W, bits: scramble(b) };
+}
+function unpackWall(raw) {
+  const b = scramble(raw), n = b.length - 16; let i = 0; const get = k => { let v = 0; while (k--) v = v << 1 | b[i++]; return v; };
+  i = n; const sum = get(16), by = bytesOf(b.slice(0, n)); if (crc16(by, by.length) !== sum) return null;
+  i = 0; if (get(4) !== 9) return null;
+  const who = { c: get(3), h: get(3) }, seed = get(16); who.a = get(5); who.n = get(5); const taunt = get(3), link = get(8), over = { a: get(5), n: get(5) }, taps = []; let left = get(8), t = 0;
+  while (left--) { let d; do { if (i + 6 > n) return null; d = get(6); t += d; } while (d === 63); taps.push(t); }
+  return revive({ who, over, seed, taunt, link, taps });
+}
+// The score comes from replaying the run, so it cannot be faked by editing a number.
+function revive(o) { if (o.who.c > 4 || o.who.h >= HATS || o.taunt >= TAUNTS.length) return null; const r = replay(o.seed, o.taps); return r.taps.length < o.taps.length ? null : { ...o, taps: r.taps, f: r.f }; }
+
+// Older pictures used black and white blocks in a blue frame. They can still be opened.
+const COLS = 80, ROWS = 20, CAP = COLS * ROWS / 8;
+function crc16(b, n) { let c = 0xffff; for (let i = 0; i < n; i++) { c ^= b[i] << 8; for (let k = 0; k < 8; k++) c = c & 0x8000 ? (c << 1 ^ 0x1021) & 0xffff : c << 1 & 0xffff; } return c; }
+const mask = () => { let s = 0x5a17; return () => (s = Math.imul(s, 25173) + 13849 & 0xffff) >> 8; };
+function unpack(b) {
+  const m = mask(); b = b.map(v => v ^ m()); if (b[0] !== 0xb7 || crc16(b, CAP - 2) !== (b[CAP - 2] << 8 | b[CAP - 1])) return null;
+  const who = { a: b[4], n: b[5], c: b[1] & 7, h: b[1] >> 3 }, over = { a: b[8], n: b[9] };
+  if (who.a > 31 || who.n > 31 || who.c > 4 || who.h >= HATS || over.a > 31 || over.n > 31 || b[6] >= TAUNTS.length) return null;
+  const taps = []; let i = 11, t = 0; for (let k = 0; k < b[10]; k++) { while (b[i] === 255 && i < CAP - 2) { t += 255; i++; } if (i >= CAP - 2) return null; t += b[i++]; taps.push(t); }
+  return revive({ who, over, seed: b[2] << 8 | b[3], taunt: b[6], link: b[7], taps });
+}
+function readCard(img) {
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, k = Math.min(1, 1800 / Math.max(w, h)), W = Math.round(w * k), H = Math.round(h * k);
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const q = c.getContext('2d', { willReadFrequently: true }); q.drawImage(img, 0, 0, W, H);
+  const d = q.getImageData(0, 0, W, H).data;
+  const pink = i => d[i] > 185 && d[i + 1] < 125 && d[i + 2] > 50 && d[i + 2] < 175 && d[i] - d[i + 1] > 95;
+  const blue = i => d[i] < 90 && d[i + 1] < 135 && d[i + 2] > 165 && d[i + 2] - d[i + 1] > 70;
+  // A long unbroken line of the right color is a ledge, wherever it sits in the image.
+  const lines = is => { const bars = [];
+    for (let y = 0; y < H; y++) { let run = 0, best = 0, at = 0, miss = 0; for (let x = 0; x < W; x++) { if (is((y * W + x) * 4)) { run += 1 + miss; miss = 0; if (run > best) { best = run; at = x; } } else if (run && miss < 2) miss++; else run = miss = 0; }
+      if (best > 160) { const l = bars[bars.length - 1], x0 = at - best + 1; if (l && l.y1 >= y - 2 && Math.abs(l.x0 - x0) < 8 && Math.abs(l.x1 - at) < 8) l.y1 = y; else bars.push({ y0: y, y1: y, x0, x1: at }); } }
+    const out = []; for (const T of bars) for (const B of bars) {
+      if (B.y0 <= T.y1 || Math.abs(B.x0 - T.x0) > 10 || Math.abs(B.x1 - T.x1) > 10) continue;
+      const x = (T.x0 + B.x0) / 2, y = T.y0, u = ((T.x1 + B.x1) / 2 + 1 - x) / 1000, v = (B.y1 + 1 - y) / 280; if (Math.abs(v / u - 1) < .1) out.push({ x, y, u, v });
+    } return out; };
+  const sample = (F, spots, e) => { const L = spots.map(([a, b]) => { const cx = F.x + a * F.u, cy = F.y + b * F.v; let s = 0, m = 0; for (let j = -e; j <= e; j++) for (let i = -e; i <= e; i++) { const p = ((cy + j | 0) * W + (cx + i | 0)) * 4; s += d[p] * .3 + d[p + 1] * .59 + d[p + 2] * .11; m++; } return s / m; }), S = [...L].sort((a, b) => a - b), k = S.length / 20 | 0, mid = (S[k] + S[S.length - 1 - k]) / 2; return L.map(v => v < mid ? 1 : 0); };
+  for (const F of lines(pink)) for (const w of WALLS) { const r = unpackWall(sample(F, bricks(w).map(([x, y, bw, bh]) => [x + bw / 2, y + 20 + bh / 2]), Math.floor(240 / w[1] / 5 * F.u))); if (r) return r; }
+  const old = Array.from({ length: COLS * ROWS }, (_, i) => [20 + (i % COLS + .5) * 12, 20 + ((i / COLS | 0) + .5) * 12]);
+  for (const F of lines(blue)) { const r = unpack(bytesOf(sample(F, old, Math.floor(2 * F.u)))); if (r) return r; }
+  return null;
+}
+function paintCard(r) {
+  const c = document.createElement('canvas'); c.width = 1080; c.height = 1350; const g = c.getContext('2d');
+  g.save(); g.scale(3, 3); const C = course(r.seed), y = r.f ? replay(r.seed, r.taps).y : 0, top = shaft(g, y, 450, 190);
+  C.spikes.forEach(k => { if (k.b > top + 130 && k.a < top + 460) spike(g, k, top, 450); }); g.restore();
+  words(g, secs(r.f) + 's', 540, 262, 250, { w: 800, fill: '#fff', out: 34 });
+  words(g, r.link > 1 ? nameOf(r.who) + ' beat ' + nameOf(r.over) : nameOf(r.who), 540, 352, 62, { w: 780, fill: INK });
+  g.lineWidth = 12; g.strokeStyle = INK; g.fillStyle = '#fff'; g.lineJoin = 'round'; g.save(); g.translate(0, 45); g.beginPath(); g.moveTo(480, 455); g.lineTo(880, 455); g.quadraticCurveTo(920, 455, 920, 495); g.lineTo(920, 645); g.quadraticCurveTo(920, 685, 880, 685); g.lineTo(560, 685); g.lineTo(450, 740); g.lineTo(480, 660); g.quadraticCurveTo(440, 660, 440, 620); g.lineTo(440, 495); g.quadraticCurveTo(440, 455, 480, 455); g.closePath(); g.fill(); g.stroke();
+  words(g, TAUNTS[r.taunt], 680, 592, 76, { w: 420, fill: INK }); g.restore();
+  guy(g, 330, 879, 6.6, r.who, { ghost: 1, dir: 1 }); guy(g, 800, 961, 3, { c: r.who.c, h: r.who.h }, { dead: r.f < END, rot: .25 });
+  g.fillStyle = INK; g.fillRect(0, 1012, 1080, 338); g.fillRect(32, 1002, 1016, 296); g.fillStyle = PINK; g.fillRect(40, 1010, 1000, 280); g.fillStyle = INK; g.fillRect(40, 1030, 1000, 240);
+  const { W, bits } = packWall(r), m = W[0] > 40 ? 1 : 2;
+  bricks(W).forEach(([x, y, w, h], i) => { g.fillStyle = bits[i] ? DARK : LIGHT; g.fillRect(40 + x + m, 1030 + y + m, w - m * 2, h - m * 2); });
+  g.fillStyle = DARK; for (let y = 1; y < W[1]; y += 2) for (const x of [40, 1040 - 500 / W[0]]) g.fillRect(x + m, 1030 + y * 240 / W[1] + m, 500 / W[0] - m * 2, 240 / W[1] - m * 2);
+  words(g, (r.link > 1 ? 'Link ' + r.link + '. ' : '') + 'Play at beat-my-ghost.nerdyblacksmith.dev', 540, 1336, 38, { w: 1000, fill: SUN });
+  return c;
+}
+
+// ---------- sound ----------
+let ac = null;
+function beep(a, b, t, type = 'square', v = .05) { if (quiet) return; try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); const o = ac.createOscillator(), n = ac.createGain(), T = ac.currentTime; o.type = type; o.frequency.setValueAtTime(a, T); o.frequency.exponentialRampToValueAtTime(b, T + t); n.gain.setValueAtTime(v, T); n.gain.exponentialRampToValueAtTime(.001, T + t); o.connect(n).connect(ac.destination); o.start(); o.stop(T + t); } catch {} }
+
+// ---------- game ----------
+const house = () => { const seed = rint(65536), taps = botTaps(seed, Math.round(Math.max(360, Math.min(2700, (me.t || 540) * (.75 + Math.random() * .4))))); return { who: { a: rint(32), n: rint(32), c: rint(5), h: rint(HATS) }, over: { a: 0, n: 0 }, taunt: 0, link: 0, seed, taps, f: replay(seed, taps).f }; };
+let rival = house(), C, run, gh, gi, best = null, mode = 'home', acc = 0, last = 0, shake = 0, passed = 0, H = 600, demo = 0, bits = [], beaten = false, level = 0, faster = 0;
+function show(p) { mode = p; $('stage').classList.toggle('home', p === 'home'); $('stage').classList.toggle('playing', p === 'ready' || p === 'play' || p === 'dying'); for (const i of ['home', 'over', 'share']) $(i).classList.toggle('on', i === p); }
+function setup(r) { rival = r; C = course(r.seed); best = null; beaten = false; reset(); }
+function reset() { run = newRun(); gh = newRun(); gi = 0; acc = 0; passed = 0; bits = []; shake = 0; level = 0; faster = 0; }
+function home() { reset(); demo = 0; show('home'); $('nick').textContent = nameOf(me); face(); $('err').textContent = ''; $('bPlay').textContent = rival.link ? 'Race ' + nameOf(rival.who) : 'Play'; }
+function face() { const q = $('face').getContext('2d'); q.clearRect(0, 0, 128, 128); guy(q, 64, 80, 2.4, me); }
+function ready() { reset(); show('ready'); cv.focus(); }
+function tick() {
+  if (rival.taps[gi] === gh.f) { gh.want = true; gi++; } const was = gh.dead; step(gh, C);
+  if (gh.dead && !was) { if (mode === 'play') { passed = 1; beep(500, 1200, .25, 'triangle', .09); } }
+  if (mode === 'home') { if (gh.dead || gh.won) { if (++demo > 60) { gh = newRun(); gi = 0; demo = 0; } } return; }
+  if (passed) passed++; if (faster) faster--;
+  const zone = ZONES.findIndex(z => run.y < z); if (zone !== level) { level = zone; faster = 55; beep(400, 900, .2, 'triangle', .08); }
+  if (step(run, C) === 'jump') beep(260, 620, .1);
+  if (run.dead || run.won) finish();
+}
+function finish() {
+  if (run.dead) { beep(300, 50, .4, 'sawtooth', .09); shake = calm ? 0 : 14; for (let i = 0; i < 14; i++) bits.push({ x: run.x, y: run.y, a: Math.random() * 6.3, v: 2 + Math.random() * 5, t: 0 }); }
+  if (run.f > (me.t || 0)) { me.t = run.f; remember(); }
+  if (!best || run.f > best.f) best = { f: run.f, taps: run.taps.slice() };
+  if (run.f > rival.f || run.won) beaten = true;
+  show('dying'); setTimeout(result, calm ? 250 : 650);
+}
+function result() {
+  if (mode !== 'dying') return;
+  const w = run.f > rival.f || run.won, who = nameOf(rival.who), diff = secs(Math.abs(run.f - rival.f));
+  $('oh').textContent = run.won ? 'You climbed the whole thing!' : w ? 'You beat ' + who + '!' : run.f === rival.f ? 'Dead heat!' : diff + 's short';
+  $('op').textContent = 'You ' + secs(run.f) + 's. ' + who + ' ' + secs(rival.f) + 's.' + (best.f > run.f ? ' Your best ' + secs(best.f) + 's.' : '');
+  $('bMake').classList.toggle('go', beaten); $('bAgain').classList.toggle('go', !beaten);
+  show('over'); $(beaten ? 'bMake' : 'bAgain').focus({ preventScroll: true });
+}
+function tap() { if (mode === 'ready') { show('play'); last = 0; acc = 0; run.want = true; beep(260, 620, .1); } else if (mode === 'play') run.want = true; }
+cv.addEventListener('pointerdown', e => { e.preventDefault(); tap(); });
+addEventListener('keydown', e => { if (e.repeat || e.target.tagName === 'BUTTON') return; if (e.key === ' ' || e.key.startsWith('Arrow')) { e.preventDefault(); tap(); } });
+
+function size() { const r = $('stage').getBoundingClientRect(), k = Math.min(3, devicePixelRatio || 1); cv.width = Math.round(r.width * k); cv.height = Math.round(r.height * k); H = 360 * r.height / r.width; }
+const ro = new ResizeObserver(size); ro.observe($('stage'));
+function draw(al, t) {
+  const g = g0, k = cv.width / 360, atHome = mode === 'home', lead = atHome ? gh : run, foot = atHome ? H * .52 : H * .3, live = !(lead.dead || lead.won) && (atHome || mode === 'play');
+  const y = lead.y + (live ? speed(lead.y) * al : 0); g.setTransform(k, 0, 0, k, 0, 0);
+  if (shake > .3) { g.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake); shake *= .88; }
+  const top = shaft(g, y, H, foot), Y = v => H - (v - top);
+  for (const s of C.spikes) { if (s.a > top + H) break; if (s.b > top) spike(g, s, top, H); }
+  for (const s of C.saws) { if (s.y > top + H + 30) break; if (s.y > top - 30) saw(g, sawX(s, y), Y(s.y), calm ? 0 : t / 180); }
+  const gy = gh.dead ? gh.y : gh.y + (live ? speed(gh.y) * al : 0);
+  if (gh.dead) { const X = gh.x, T = Y(gh.y); if (T < H + 60) { g.fillStyle = '#fff'; g.strokeStyle = INK; g.lineWidth = 3.5; g.beginPath(); g.moveTo(X - 15, T + 16); g.lineTo(X - 15, T - 6); g.arc(X, T - 6, 15, Math.PI, 0); g.lineTo(X + 15, T + 16); g.closePath(); g.fill(); g.stroke(); words(g, 'RIP', X, T + 6, 14, { fill: INK }); } }
+  else guy(g, gh.x, Y(gy), atHome ? 1.6 : 1, rival.who, { ghost: 1, alpha: atHome ? 1 : .3, dir: gh.side ? -1 : 1 });
+  if (!atHome && !run.dead) guy(g, run.x, Y(y), 1, me, { dir: run.side ? -1 : 1, rot: run.j && !calm ? (run.side ? -1 : 1) * run.j / JUMP * Math.PI * 2 : 0 });
+  for (const b of bits) { b.t++; g.fillStyle = COLORS[me.c]; g.strokeStyle = INK; g.lineWidth = 2; g.beginPath(); g.arc(b.x + Math.cos(b.a) * b.v * b.t, Y(b.y) + Math.sin(b.a) * b.v * b.t + b.t * b.t * .12, 5, 0, 7); g.fill(); g.stroke(); }
+  if (atHome) { words(g, 'Beat my', 180, H * .3 - 20, 62, { w: 270, out: 12 }); words(g, 'ghost', 180, H * .3 + 50, 86, { w: 270, out: 14, fill: PINK }); }
+  else {
+    words(g, secs(run.f), 180, 62, 48, { out: 10 }); words(g, nameOf(rival.who) + ' ' + secs(rival.f) + 's', 180, 88, 18, { w: 260, fill: INK });
+    if (passed && passed < 80) words(g, 'You passed them!', 180, 150, 34, { w: 270, out: 9, fill: PINK });
+    if (faster && !(passed && passed < 80)) words(g, level < 0 ? 'Last stretch!' : 'Faster!', 180, 150, 46, { w: 270, out: 10 });
+    if (mode === 'ready') { words(g, 'Tap to leap', 180, H * .42, 44, { w: 270, out: 10 }); words(g, 'Dodge the spikes. Outlast the ghost.', 180, H * .42 + 30, 18, { w: 270, fill: INK }); }
+  }
+}
+function loop(t) {
+  const dt = Math.min(100, last ? t - last : 0); last = t;
+  if (mode === 'play' || mode === 'home' && !calm) { acc += dt; while (acc >= 1000 / 60 && (mode === 'play' || mode === 'home')) { acc -= 1000 / 60; tick(); } }
+  if (mode !== 'share') draw(Math.min(1, acc * .06), t); requestAnimationFrame(loop);
+}
+
+// ---------- pictures ----------
+let dl = null, card = null, blob = null, url = '';
+const hosted = !!window.claude?.use; if (hosted) window.claude.use('downloads').then(d => { dl = d; }).catch(() => {});
+async function render() {
+  try { await document.fonts.load('40px "Lilita One"'); } catch {}
+  blob = await new Promise(r => paintCard(card).toBlob(r, 'image/png')); URL.revokeObjectURL(url); url = URL.createObjectURL(blob); $('card').src = url;
+  $('card').alt = nameOf(card.who) + ' lasted ' + secs(card.f) + ' seconds. ' + TAUNTS[card.taunt];
+}
+$('bMake').onclick = async () => { card = { who: { ...me }, over: beaten ? { a: rival.who.a, n: rival.who.n } : { ...rival.over }, seed: rival.seed, taps: best.taps, f: best.f, taunt: rint(TAUNTS.length), link: beaten && rival.link ? rival.link + 1 : 1 }; await render(); $('note').textContent = 'Send this to a friend. A screenshot works too.'; show('share'); };
+$('bTaunt').onclick = () => { card.taunt = (card.taunt + 1) % TAUNTS.length; render(); };
+$('bSave').onclick = async () => {
+  const fn = 'beat-my-ghost-' + secs(card.f).replace('.', '-') + '.png';
+  try {
+    if (hosted) { if (!dl) { $('note').textContent = 'Saving is off here. Press and hold the picture, or take a screenshot.'; return; } await dl.save({ filename: fn, data: blob }); }
+    else { const f = new File([blob], fn, { type: 'image/png' }); if (navigator.canShare?.({ files: [f] }) && matchMedia('(pointer:coarse)').matches) await navigator.share({ files: [f] }); else { const a = document.createElement('a'); a.href = url; a.download = fn; a.click(); } }
+    $('note').textContent = 'Now send it to someone who thinks they are good.';
+  } catch (e) { if (e?.name !== 'AbortError') $('note').textContent = 'That did not save. Take a screenshot instead.'; }
+};
+$('bBack').onclick = () => { show('over'); };
+$('bOpen').onclick = () => $('file').click();
+async function open(f) {
+  if (!f) return; const u = URL.createObjectURL(f);
+  try { const i = new Image(); i.src = u; await i.decode(); const r = readCard(i); if (!r) throw 0; setup(r); ready(); }
+  catch { home(); $('err').textContent = 'No ghost found. The brick wall at the bottom, with both pink ledges, has to be fully in the picture.'; } finally { URL.revokeObjectURL(u); }
+}
+$('file').onchange = e => { open(e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); open(e.dataTransfer.files[0]); });
+addEventListener('paste', e => { const f = [...e.clipboardData.files].find(f => f.type.startsWith('image/')); if (f) open(f); });
+
+$('bPlay').onclick = ready; $('bAgain').onclick = ready; $('bHome').onclick = home; $('bNew').onclick = () => { setup(house()); ready(); };
+$('bName').onclick = () => { me.a = rint(32); me.n = rint(32); $('nick').textContent = nameOf(me); remember(); };
+$('bLook').onclick = () => { let c = me.c, h = me.h; while (c === me.c && h === me.h) { c = rint(5); h = rint(HATS); } me.c = c; me.h = h; face(); remember(); };
+$('mute').onclick = e => { quiet = !quiet; e.target.textContent = quiet ? 'Sound off' : 'Sound on'; e.target.setAttribute('aria-pressed', quiet); };
+const hot = window.claude?.hot; hot?.snapshot?.(() => ({ rival, best, beaten }));
+const start = d => { setup(d?.rival || house()); if (d?.best) { best = d.best; beaten = d.beaten; } home(); };
+if (hot?.ready) { start(); hot.ready(start); } else start(hot?.data);
+size(); requestAnimationFrame(loop);
+}
+</script></body></html>
